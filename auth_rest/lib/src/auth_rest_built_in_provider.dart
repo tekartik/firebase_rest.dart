@@ -575,6 +575,30 @@ class BuiltInAuthProviderRest extends AuthProviderRestBase {
     }
   }
 
+  /// Send a verification email to the signed in user (v1
+  /// `accounts:sendOobCode`, `VERIFY_EMAIL` with the user's ID token).
+  ///
+  /// Throws a [StateError] when nobody is signed in.
+  Future<void> sendEmailVerification() async {
+    await authReady;
+    if (currentUserCredential == null) {
+      throw StateError('sendEmailVerification: no signed in user');
+    }
+    var idToken = await getIdToken();
+    var client = _newApiKeyClient();
+    try {
+      var apiV1 = _apiV1(client);
+      await apiV1.accounts.sendOobCode(
+        identitytoolkit_v1.GoogleCloudIdentitytoolkitV1GetOobCodeRequest(
+          requestType: 'VERIFY_EMAIL',
+          idToken: idToken,
+        ),
+      );
+    } finally {
+      client.close();
+    }
+  }
+
   /// Initialize with access credentials
   Future<UserCredentialRest?> _initWithAccessCredentials(
     FirebaseRestAuthPersistenceAccessCredentialsMap credentials,

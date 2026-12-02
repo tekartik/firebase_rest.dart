@@ -805,6 +805,25 @@ class FirebaseAuthRestImpl
     return builtInProvider.sendPasswordResetEmail(email: email);
   }
 
+  /// Sends a verification email to the [currentUser] (signed in with the
+  /// built-in provider: email and password).
+  ///
+  /// Throws a [StateError] when nobody is signed in.
+  @override
+  Future<void> sendEmailVerification() async {
+    await authReady;
+    var currentUser = this.currentUser as FirebaseUserRest?;
+    if (currentUser == null) {
+      throw StateError('sendEmailVerification: no signed in user');
+    }
+    if (currentUser.providerId == builtInProvider.providerId) {
+      return builtInProvider.sendEmailVerification();
+    }
+    throw UnsupportedError(
+      'sendEmailVerification: provider ${currentUser.providerId}',
+    );
+  }
+
   @override
   FirebaseApp get app => appRest;
 
