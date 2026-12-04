@@ -1,4 +1,6 @@
-import 'package:googleapis_auth/auth_io.dart';
+// Not auth_io: this library is part of the web entry too (build_web_compilers
+// refuses a dart:io import in a browser build).
+import 'package:googleapis_auth/googleapis_auth.dart';
 import 'package:tekartik_common_utils/common_utils_import.dart';
 import 'package:tekartik_firebase_auth/auth.dart';
 import 'package:tekartik_firebase_auth_rest/src/auth_rest.dart';
@@ -86,7 +88,9 @@ abstract class GoogleRestAuthProvider implements AuthProviderRest {
   void addScope(String scope);
 
   /// Allow overriding of user prompt
-  set userPrompt(PromptUserForConsent userPrompt);
+  ///
+  /// The `PromptUserForConsent` of googleapis_auth, an `auth_io` typedef.
+  set userPrompt(void Function(String uri) userPrompt);
 }
 
 /// Google auth options

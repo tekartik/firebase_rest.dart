@@ -1,6 +1,12 @@
 import 'dart:convert';
 
-import 'package:googleapis_auth/auth_io.dart';
+import 'package:googleapis_auth/googleapis_auth.dart';
+// Not auth_io (its other flows import dart:io, that a web build with
+// build_web_compilers refuses): clientViaServiceAccount alone, in this
+// file since googleapis_auth 1.4.0, pure Dart.
+// ignore: implementation_imports
+import 'package:googleapis_auth/src/service_account_client.dart'
+    show clientViaServiceAccount, obtainAccessCredentialsViaServiceAccount;
 import 'package:http/http.dart';
 import 'package:tekartik_firebase/firebase_admin.dart';
 import 'package:tekartik_firebase_rest/firebase_rest.dart';
