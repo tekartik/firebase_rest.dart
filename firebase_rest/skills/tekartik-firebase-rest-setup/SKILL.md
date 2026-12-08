@@ -4,7 +4,8 @@ description: >-
   Use when initializing Firebase from pure Dart (VM, server, web) over REST
   instead of the native/Flutter SDK with tekartik_firebase_rest: the
   firebaseRest singleton, initializeAppWithServiceAccountMap /
-  initializeAppWithServiceAccountString, FirebaseAdminCredentialRest
+  initializeAppWithServiceAccountString, initializeAppWithClient (a user
+  OAuth token client, no service account), FirebaseAdminCredentialRest
   (fromServiceAccountJson/fromServiceAccountMap, initAuthClient),
   AppOptionsRest / FirebaseAppOptionsRest, FirebaseAppRest (client, apiClient,
   apiClientStream, hasAdminCredentials), getAppOptionsFromAccessToken,
@@ -52,6 +53,15 @@ functions call) takes that app and reuses its client.
   `initializeAppWithServiceAccountString(json, options:, scopes:)`. Both set
   the application-default credential, obtain an auto-refreshing auth client
   and return the app; `projectId` comes from the service account.
+* Without a service account: `initializeAppWithClient(client, projectId:,
+  options:, name:, hasAdminCredentials:)` uses an http client that
+  authorizes its own requests, typically a `GoogleAccessTokenClient`
+  (tekartik_firebase_tools_common) sending the Google OAuth token of a user
+  owning the project (`firebase login`, `gcloud auth login`). The app is an
+  admin one (`hasAdminCredentials`, true by default: missing documents
+  listed, admin auth); `options` only bring `apiKey` and `storageBucket`. An
+  application default credential set before does not replace that client.
+  Deleting the app leaves the client open: close it after.
 * Lower level: build a `FirebaseAdminCredentialRest` (alias of
   `FirebaseAdminCredentialsRest`) with `.fromServiceAccountJson(json,
   scopes:)` or `.fromServiceAccountMap(map, scopes:)`, `await
@@ -65,7 +75,8 @@ functions call) takes that app and reuses its client.
   credential it throws a `StateError`. `initializeAppAsync` is the safe
   default. Once a credential is set, the `options` given to `initializeApp`
   only bring their `apiKey` and `storageBucket` (project id and client come
-  from the credential).
+  from the credential), unless they carry their own client
+  (`AppOptionsRestImpl(client:)`, `initializeAppWithClient`).
 * `credential.getAccessToken()` caches its token for the whole process (no
   refresh once it expires, about an hour later) and replaces the credential's
   auto refreshing `authClient`/`appOptions` by a non refreshing client: apps

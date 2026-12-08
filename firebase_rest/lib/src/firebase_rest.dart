@@ -6,6 +6,7 @@ import 'package:tekartik_firebase/src/firebase_mixin.dart'; // ignore: implement
 import 'package:tekartik_firebase_rest/firebase_rest.dart';
 
 import 'firebase_app_rest.dart';
+import 'firebase_rest_identity.dart';
 import 'firebase_rest_io.dart';
 
 /// Debug flag for firebase rest
@@ -48,6 +49,39 @@ extension FirebaseAdminRestExtension on FirebaseAdminRest {
 
     return await initializeAppAsync(options: options);
   }
+
+  /// Initializes an app of [projectId] whose requests go through [client] as
+  /// it is: a client that authorizes them itself (the Google OAuth token of a
+  /// user, `firebase login` or `gcloud auth login`), no service account.
+  ///
+  /// [hasAdminCredentials] (true by default) says the identity is an admin,
+  /// as a user owning the project is through the Google APIs: firestore then
+  /// lists the missing documents and runs transactions
+  /// ([FirebaseApp.hasAdminCredentials]); false for a client that is not
+  /// (an api key only). [options] gives the storage bucket and the api key,
+  /// [name] the app name (the default one when null).
+  ///
+  /// The application default credential (a service account set before) is
+  /// ignored: the app uses [client]. Delete the app to close its services;
+  /// [client] stays open, its owner closes it.
+  FirebaseApp initializeAppWithClient(
+    Client client, {
+    required String projectId,
+    FirebaseAppOptions? options,
+    String? name,
+    bool hasAdminCredentials = true,
+  }) => initializeApp(
+    options: AppOptionsRestImpl(
+      client: client,
+      projectId: projectId,
+      apiKey: options?.apiKey,
+      storageBucket: options?.storageBucket,
+      identityServiceAccount: hasAdminCredentials
+          ? FirebaseRestIdentifyServiceAccountImpl()
+          : null,
+    ),
+    name: name,
+  );
 
   /// Initialize rest with a service account json string.
   Future<FirebaseApp> initializeAppWithServiceAccountString(
@@ -173,7 +207,11 @@ class FirebaseRestImpl
       }
       app = AppRestImpl(name: name, firebaseRest: this, options: restOptions);
     } else {
-      if (restOptions != null) {
+      // Options carrying their own client (initializeAppWithClient) are used
+      // as they are: the application default credential (a service account
+      // set before) does not replace their client.
+      var ownClient = options is AppOptionsRestImpl && options.client != null;
+      if (restOptions != null && !ownClient) {
         options = restOptions.copyWith(
           apiKey: options.apiKey,
           storageBucket: options.storageBucket,
