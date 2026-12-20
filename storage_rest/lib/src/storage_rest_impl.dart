@@ -30,6 +30,9 @@ typedef StorageRest = FirebaseStorageRest;
 /// Compat
 final storageServiceRest = firebaseStorageServiceRest;
 
+/// The acl of the uploaded objects unless told otherwise: world readable.
+const firebaseStorageRestDefaultPredefinedAcl = 'publicRead';
+
 /// The default service
 final FirebaseStorageServiceRest firebaseStorageServiceRest =
     StorageServiceRestImpl();
@@ -40,13 +43,20 @@ abstract class FirebaseStorageServiceRest extends StorageService {}
 /// Storage rest helper.
 abstract class FirebaseStorageRest extends Storage {
   /// Build a storage rest client from an auth client.
+  ///
+  /// [predefinedAcl] is the acl of the objects uploaded: `publicRead` by
+  /// default (world readable, the existing behaviour), `null` for none: the
+  /// object then gets the default acl of its bucket, which a bucket with
+  /// uniform bucket-level access requires (it refuses a predefined acl).
   factory FirebaseStorageRest.fromAuthClient({
     // StorageServiceRest? serviceRest,
     required Client authClient,
+    String? predefinedAcl = firebaseStorageRestDefaultPredefinedAcl,
   }) {
     return StorageRestImpl.fromAuthClient(
       serviceRest: firebaseStorageServiceRest,
       authClient: authClient,
+      predefinedAcl: predefinedAcl,
     );
   }
 
@@ -90,6 +100,10 @@ class StorageRestImpl
   Client? _authClient;
   api.StorageApi? _storageApi;
 
+  /// The acl of the uploaded objects, null for the default acl of the
+  /// bucket (see [FirebaseStorageRest.fromAuthClient]).
+  String? predefinedAcl = firebaseStorageRestDefaultPredefinedAcl;
+
   /// Root url override, set when pointing to a Storage emulator.
   String? rootUrl;
 
@@ -105,6 +119,7 @@ class StorageRestImpl
   StorageRestImpl.fromAuthClient({
     required this.serviceRest,
     required Client authClient,
+    this.predefinedAcl = firebaseStorageRestDefaultPredefinedAcl,
   }) {
     _authClient = authClient;
   }
@@ -175,7 +190,7 @@ class StorageRestImpl
         object,
         bucket.name,
         name: path,
-        predefinedAcl: 'publicRead',
+        predefinedAcl: predefinedAcl,
         uploadOptions: const api.UploadOptions(),
         uploadMedia: media,
       );

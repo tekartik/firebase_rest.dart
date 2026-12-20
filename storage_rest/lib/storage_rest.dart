@@ -12,6 +12,7 @@ export 'src/storage_rest_impl.dart'
         FirebaseStorageServiceRest,
         firebaseStorageServiceRest,
         FirebaseStorageRest,
+        firebaseStorageRestDefaultPredefinedAcl,
         firebaseStorageGoogleApisReadWriteScope,
         // compat
         StorageRest,
