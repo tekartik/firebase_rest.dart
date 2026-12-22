@@ -9,6 +9,40 @@ import 'package:tekartik_firebase_storage_rest/storage_rest.dart'
     show FirebaseStorageRest;
 import 'package:test/test.dart';
 
+/// The 2 parts of a `multipart/related` [request]: the json metadata, then
+/// the content type and the bytes of the file.
+({Map metadata, String contentType, List<int> bytes}) _readMultipart(
+  http.Request request,
+) {
+  var boundary = RegExp(
+    r'^multipart/related; boundary=(\S+)$',
+  ).firstMatch(request.headers['content-type']!)!.group(1)!;
+  // Latin 1: one character per byte.
+  var body = latin1.decode(request.bodyBytes);
+  var parts = body.split('--$boundary');
+  expect(parts, hasLength(4));
+  expect(parts.first, isEmpty);
+  expect(parts.last, '--\r\n');
+  ({String header, List<int> content}) read(String part) {
+    expect(part, startsWith('\r\n'));
+    expect(part, endsWith('\r\n'));
+    var end = part.indexOf('\r\n\r\n');
+    return (
+      header: part.substring(2, end),
+      content: latin1.encode(part.substring(end + 4, part.length - 2)),
+    );
+  }
+
+  var metadata = read(parts[1]);
+  expect(metadata.header, 'Content-Type: application/json; charset=utf-8');
+  var file = read(parts[2]);
+  return (
+    metadata: jsonDecode(utf8.decode(metadata.content)) as Map,
+    contentType: file.header.substring('Content-Type: '.length),
+    bytes: file.content,
+  );
+}
+
 /// One answer of the mock server: a status and a body.
 typedef _Answer = ({int status, Object body});
 
@@ -72,7 +106,7 @@ void main() {
       );
     });
 
-    test('upload with metadata, then a patch', () async {
+    test('upload with metadata, in one request', () async {
       await storage
           .bucket()
           .file('dir/a.txt')
@@ -85,19 +119,75 @@ void main() {
               metadata: {'k': 'v'},
             ),
           );
-      expect(requests.map((r) => r.method), ['POST', 'PATCH']);
-      var patch = requests[1];
+      // One request: the rules may allow the creation only (an update would
+      // be refused, the file left without its metadata).
+      var request = requests.single;
+      expect(request.method, 'POST');
       expect(
-        patch.url.toString(),
-        'https://firebasestorage.googleapis.com/v0/b/b/o/dir%2Fa.txt',
+        request.url.toString(),
+        'https://firebasestorage.googleapis.com/v0/b/b/o?name=dir%2Fa.txt',
       );
-      expect(patch.headers['authorization'], 'Firebase token1');
-      expect(patch.headers['content-type'], startsWith('application/json'));
-      expect(jsonDecode(patch.body), {
+      expect(request.headers['authorization'], 'Firebase token1');
+      expect(request.headers['x-goog-upload-protocol'], 'multipart');
+      var multipart = _readMultipart(request);
+      expect(multipart.metadata, {
+        'name': 'dir/a.txt',
+        'contentType': 'text/plain',
         'cacheControl': 'no-cache',
         'contentDisposition': 'attachment',
         'metadata': {'k': 'v'},
       });
+      expect(multipart.contentType, 'text/plain');
+      expect(utf8.decode(multipart.bytes), 'hi');
+    });
+
+    test('upload with metadata, any name and content', () async {
+      var name = 'dir/été à la mer +1.bin';
+      for (var bytes in [
+        Uint8List(0),
+        Uint8List.fromList(List.generate(256, (i) => i)),
+        // What separates the parts, in the file.
+        utf8.encode('\r\n--tekartik\r\nContent-Type: a/b\r\n\r\n--\r\n'),
+      ]) {
+        requests.clear();
+        await storage
+            .bucket()
+            .file(name)
+            .upload(
+              bytes,
+              options: StorageUploadFileOptions(
+                contentDisposition: "inline; filename*=UTF-8''%C3%A9.bin",
+                metadata: {'titre': 'Été ☀'},
+              ),
+            );
+        var request = requests.single;
+        expect(request.url.queryParameters, {'name': name});
+        var multipart = _readMultipart(request);
+        expect(multipart.metadata, {
+          'name': name,
+          'contentType': 'application/octet-stream',
+          'contentDisposition': "inline; filename*=UTF-8''%C3%A9.bin",
+          'metadata': {'titre': 'Été ☀'},
+        });
+        expect(multipart.bytes, bytes);
+      }
+    });
+
+    test('a content type does not add a header to its part', () async {
+      await expectLater(
+        storage
+            .bucket()
+            .file('a.txt')
+            .upload(
+              Uint8List(1),
+              options: StorageUploadFileOptions(
+                contentType: 'text/plain\r\nX-Other: 1',
+                cacheControl: 'no-cache',
+              ),
+            ),
+        throwsArgumentError,
+      );
+      expect(requests, isEmpty);
     });
 
     test('upload content type from the file name', () async {

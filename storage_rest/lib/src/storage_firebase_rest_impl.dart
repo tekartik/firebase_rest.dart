@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -165,6 +166,9 @@ class _FirebaseStorageFirebaseRest
     throw StorageException(StorageExceptionType.other, 'failed $detail');
   }
 
+  /// Uploads [bytes] in one request, whatever the [options]: the security
+  /// rules see the whole object at once (an `allow create` is enough) and the
+  /// file never exists without its metadata.
   Future<void> upload(
     _Bucket bucket,
     String name,
@@ -176,33 +180,41 @@ class _FirebaseStorageFirebaseRest
         firebaseStorageContentTypeFromFilename(p.url.basename(name)) ??
         'application/octet-stream';
     // The query built by hand: `Uri.replace` would encode a space as `+`.
-    var uri = Uri.parse(
-      '${_objectsUrl(bucket.name)}?name=${Uri.encodeComponent(name)}'
-      '&uploadType=media',
-    );
-    await _send(
-      'POST',
-      uri,
-      headers: {'content-type': contentType},
-      body: bytes,
-      name: name,
-    );
-    // The raw upload carries the content type only: the rest by a patch.
-    var patch = <String, Object?>{
+    var url = '${_objectsUrl(bucket.name)}?name=${Uri.encodeComponent(name)}';
+    var metadata = <String, Object?>{
       if (options?.cacheControl != null) 'cacheControl': options!.cacheControl,
       if (options?.contentDisposition != null)
         'contentDisposition': options!.contentDisposition,
       if (options?.metadata != null) 'metadata': options!.metadata,
     };
-    if (patch.isNotEmpty) {
+    if (metadata.isEmpty) {
       await _send(
-        'PATCH',
-        _objectUri(bucket.name, name),
-        headers: {'content-type': 'application/json; charset=utf-8'},
-        body: jsonEncode(patch),
+        'POST',
+        Uri.parse('$url&uploadType=media'),
+        headers: {'content-type': contentType},
+        body: bytes,
         name: name,
       );
+      return;
     }
+    // The raw upload carries the content type only: the metadata and the
+    // bytes in one multipart request, as the Firebase client SDKs do.
+    var boundary = _newMultipartBoundary();
+    await _send(
+      'POST',
+      Uri.parse(url),
+      headers: {
+        'x-goog-upload-protocol': 'multipart',
+        'content-type': 'multipart/related; boundary=$boundary',
+      },
+      body: _multipartBody(
+        boundary: boundary,
+        metadata: {'name': name, 'contentType': contentType, ...metadata},
+        contentType: contentType,
+        bytes: bytes,
+      ),
+      name: name,
+    );
   }
 
   Future<Uint8List> read(_Bucket bucket, String name) async {
@@ -276,6 +288,42 @@ class _FirebaseStorageFirebaseRest
       }
     }
   }
+}
+
+/// A boundary that no content holds: 128 random bits.
+String _newMultipartBoundary() {
+  var random = Random.secure();
+  var digits = [
+    for (var i = 0; i < 32; i++) random.nextInt(16).toRadixString(16),
+  ];
+  return 'tekartik-${digits.join()}';
+}
+
+/// The `multipart/related` body of an upload: the json [metadata] of the
+/// object, then its [bytes].
+Uint8List _multipartBody({
+  required String boundary,
+  required Map<String, Object?> metadata,
+  required String contentType,
+  required Uint8List bytes,
+}) {
+  if (contentType.contains(RegExp('[\r\n]'))) {
+    // It would end the header of its part.
+    throw ArgumentError.value(contentType, 'contentType', 'has a line break');
+  }
+  return (BytesBuilder(copy: false)
+        ..add(
+          utf8.encode(
+            '--$boundary\r\n'
+            'Content-Type: application/json; charset=utf-8\r\n\r\n'
+            '${jsonEncode(metadata)}\r\n'
+            '--$boundary\r\n'
+            'Content-Type: $contentType\r\n\r\n',
+          ),
+        )
+        ..add(bytes)
+        ..add(utf8.encode('\r\n--$boundary--\r\n')))
+      .takeBytes();
 }
 
 class _Bucket with BucketMixin implements Bucket {
