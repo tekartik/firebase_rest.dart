@@ -485,6 +485,25 @@ void main() {
       );
     });
 
+    test('a read after a write is refused', () async {
+      var ref = firestore.doc('t/a');
+      await ref.set({'v': 1});
+      await expectLater(
+        firestore.runTransaction((transaction) async {
+          transaction.set(ref, {'v': 2});
+          await transaction.get(ref);
+        }),
+        throwsA(
+          isA<FirestoreException>().having(
+            (e) => e.code,
+            'code',
+            FirestoreErrorCode.failedPrecondition,
+          ),
+        ),
+      );
+      expect((await ref.get()).data, {'v': 1});
+    });
+
     test('other errors and limit', () async {
       var ref = firestore.doc('t/a');
       Future<int> run() async {
