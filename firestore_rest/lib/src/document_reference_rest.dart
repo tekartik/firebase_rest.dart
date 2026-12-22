@@ -1,5 +1,8 @@
 import 'package:tekartik_firebase_firestore/firestore.dart';
 import 'package:tekartik_firebase_firestore/src/common/reference_mixin.dart'; // ignore: implementation_imports
+// ignore: implementation_imports
+import 'package:tekartik_firebase_firestore/src/firestore_common.dart'
+    show sanitizeReferencePath;
 import 'package:tekartik_firebase_firestore/utils/firestore_mixin.dart';
 import 'package:tekartik_firebase_firestore_rest/src/collection_reference_rest.dart';
 import 'package:tekartik_firebase_firestore_rest/src/firestore/v1.dart' as api;
@@ -16,7 +19,7 @@ class DocumentReferenceRestImpl
     implements DocumentReference {
   /// Constructor.
   DocumentReferenceRestImpl(FirestoreRestImpl firestoreRest, String path) {
-    init(firestoreRest, path);
+    init(firestoreRest, sanitizeReferencePath(path));
     checkDocumentReferencePath(this.path);
   }
 
@@ -58,7 +61,7 @@ class DocumentSnapshotRestImpl
   DocumentSnapshotRestImpl(this.firestoreRestImpl, this.impl);
 
   @override
-  Timestamp? get createTime => Timestamp.tryParse(impl!.createTime!);
+  Timestamp? get createTime => _parseTime(impl?.createTime);
 
   /// Never null if it exists.
   @override
@@ -77,5 +80,9 @@ class DocumentSnapshotRestImpl
   );
 
   @override
-  Timestamp? get updateTime => Timestamp.tryParse(impl!.updateTime!);
+  Timestamp? get updateTime => _parseTime(impl?.updateTime);
+
+  /// `null` for a missing document.
+  Timestamp? _parseTime(String? text) =>
+      text == null ? null : Timestamp.tryParse(text);
 }

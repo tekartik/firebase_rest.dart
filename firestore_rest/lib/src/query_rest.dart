@@ -1,6 +1,9 @@
 import 'package:tekartik_firebase_firestore/firestore.dart';
 import 'package:tekartik_firebase_firestore/src/common/query_mixin.dart'; // ignore: implementation_imports
 import 'package:tekartik_firebase_firestore/src/common/reference_mixin.dart'; // ignore: implementation_imports
+// ignore: implementation_imports
+import 'package:tekartik_firebase_firestore/src/firestore_common.dart'
+    show sanitizeReferencePath;
 import 'package:tekartik_firebase_firestore_rest/src/collection_reference_rest.dart';
 import 'package:tekartik_firebase_firestore_rest/src/document_reference_rest.dart';
 import 'package:tekartik_firebase_firestore_rest/src/firestore/v1.dart'
@@ -21,7 +24,7 @@ class QueryRestImpl
     implements Query {
   /// Constructor.
   QueryRestImpl(FirestoreRestImpl firestoreRest, String path) {
-    init(firestoreRest, path);
+    init(firestoreRest, sanitizeReferencePath(path));
   }
 
   @override

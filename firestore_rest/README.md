@@ -85,14 +85,15 @@ or public rules.
   `UnsupportedError` (`supportsTrackChanges` false). Poll with `get()`, or use
   `tekartik_firebase_firestore_grpc_rest` for listeners.
 * Transactions need an authenticated app (`supportsTransaction`, known once
-  the auth is ready): a service account or an OAuth2 user. A commit aborted
-  by contention fails instead of being retried. `batch()` always works.
+  the auth is ready): a service account or an OAuth2 user. The update function
+  runs again (5 times at most) when the transaction is aborted by contention.
+  `batch()` always works.
 * `FieldValue.serverTimestamp` and `FieldValue.increment` are supported (not
   inside an array), array `FieldValue`s and snapshot cursors are not.
 * Listing missing documents needs admin access (service account, or the
   emulator owner).
-* Errors are `FirestoreException`s (`notFound`, `unauthenticated`,
-  `permissionDenied`, `internal`, else `unknown` with the http status).
+* Errors are `FirestoreException`s with the code of the service (`notFound`,
+  `unauthenticated`, `permissionDenied`, `'aborted'`, `'unavailable'`...).
 * `debugFirestoreRest = true` prints every request and response.
 * `package:tekartik_firebase_firestore_rest/snapshot.dart` converts a
   snapshot to the REST JSON (`snapshotToJson`).

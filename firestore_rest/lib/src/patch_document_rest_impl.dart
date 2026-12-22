@@ -1,4 +1,3 @@
-import 'package:path/path.dart';
 import 'package:tekartik_firebase_firestore/firestore.dart';
 import 'package:tekartik_firebase_firestore/src/common/value_key_mixin.dart'; // ignore: implementation_imports
 import 'package:tekartik_firebase_firestore/utils/firestore_mixin.dart'
@@ -18,6 +17,29 @@ bool isFieldTransformValue(Object? value) =>
 class SetDocument extends WriteDocument {
   /// Constructor.
   SetDocument(super.firestore, super.data) : super(merge: false);
+
+  @override
+  void _fromMap(Map map) {
+    _checkNoFieldDelete(map);
+    super._fromMap(map);
+  }
+}
+
+/// Throws an [ArgumentError] if [value] is or holds a [FieldValue.delete]:
+/// like in the official SDKs, it is only for the fields of an update or of a
+/// merge.
+void _checkNoFieldDelete(Object? value) {
+  if (value == FieldValue.delete) {
+    throw ArgumentError.value(
+      value,
+      'value',
+      'FieldValue.delete can only be used at the top level of an update or in '
+          'a set with merge',
+    );
+  }
+  if (value is Map) {
+    value.values.forEach(_checkNoFieldDelete);
+  }
 }
 
 /// Set merged document.
@@ -108,6 +130,9 @@ class UpdateDocument extends WriteDocument {
     map.forEach((key, value) {
       final stringKey = key.toString();
 
+      if (value is Map) {
+        _checkNoFieldDelete(value);
+      }
       if (!isFieldTransformValue(value)) {
         // A dotted update key is a nested field path, escaped like the
         // transforms field paths.
@@ -219,7 +244,7 @@ class WriteDocument with DocumentContext {
 
   /// Patch to rest value.
   Value patchToRestValue(String key, dynamic value) {
-    var me = _currentParent == null ? key : url.join(_currentParent!, key);
+    var me = _currentParent == null ? key : '$_currentParent/$key';
 
     if (value is Map) {
       _parentKeys.add(key);

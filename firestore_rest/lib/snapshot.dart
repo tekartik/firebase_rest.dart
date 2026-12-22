@@ -1,7 +1,7 @@
 import 'dart:convert';
 
-import 'package:path/path.dart';
 import 'package:tekartik_firebase_firestore/firestore.dart';
+import 'package:tekartik_firebase_firestore/src/common/reference_mixin.dart'; // ignore: implementation_imports
 import 'package:tekartik_firebase_firestore/src/firestore.dart'; // ignore: implementation_imports
 
 String _basePath(App app) {
@@ -27,7 +27,7 @@ Map<String, Object?>? snapshotToJson(App app, DocumentSnapshot snapshot) {
     return null;
   }
   var map = <String, Object?>{
-    'name': url.join(_basePath(app), snapshot.ref.path),
+    'name': getPathChild(_basePath(app), snapshot.ref.path),
   };
   map = documentDataToJson(app, DocumentData(snapshot.data), map: map);
   map['createTime'] = snapshot.createTime?.toIso8601String();
@@ -49,7 +49,10 @@ dynamic documentDataValueToJson(App app, dynamic value) {
   } else if (value is int) {
     return <String, Object?>{'integerValue': value.toString()};
   } else if (value is num) {
-    return <String, Object?>{'doubleValue': value};
+    // Json has no number for NaN and the infinities.
+    return <String, Object?>{
+      'doubleValue': value.isFinite ? value : value.toString(),
+    };
   } else if (value is bool) {
     return <String, Object?>{'booleanValue': value};
   } else if (value is List) {
@@ -78,7 +81,7 @@ dynamic documentDataValueToJson(App app, dynamic value) {
     return <String, Object?>{'timestampValue': value.toIso8601String()};
   } else if (value is DocumentReference) {
     return <String, Object?>{
-      'referenceValue': url.join(_basePath(app), value.path),
+      'referenceValue': getPathChild(_basePath(app), value.path),
     };
   } else if (value is Blob) {
     return <String, Object?>{'bytesValue': base64.encode(value.data)};

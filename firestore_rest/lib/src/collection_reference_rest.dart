@@ -14,8 +14,7 @@ class CollectionReferenceRestImpl extends QueryRestImpl
     with CollectionReferenceMixin
     implements CollectionReference {
   /// Constructor.
-  CollectionReferenceRestImpl(FirestoreRestImpl firestoreRest, String path)
-    : super(firestoreRest, path) {
+  CollectionReferenceRestImpl(super.firestoreRest, super.path) {
     checkCollectionReferencePath(path);
     queryInfo = QueryInfo();
   }

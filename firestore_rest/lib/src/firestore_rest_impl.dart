@@ -1,7 +1,7 @@
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
-import 'package:path/path.dart';
 import 'package:tekartik_common_utils/env_utils.dart';
 import 'package:tekartik_firebase/firebase_mixin.dart';
 import 'package:tekartik_firebase_auth_rest/auth_rest.dart'
@@ -11,6 +11,7 @@ import 'package:tekartik_firebase_firestore_rest/src/collection_reference_rest.d
 import 'package:tekartik_firebase_firestore_rest/src/document_reference_rest.dart';
 import 'package:tekartik_firebase_firestore_rest/src/document_rest_impl.dart';
 import 'package:tekartik_firebase_firestore_rest/src/firestore_exeption.dart';
+import 'package:tekartik_firebase_firestore_rest/src/firestore_rest_client.dart';
 import 'package:tekartik_firebase_firestore_rest/src/patch_document_rest_impl.dart';
 import 'package:tekartik_firebase_firestore_rest/src/query_rest.dart';
 import 'package:tekartik_firebase_firestore_rest/src/transaction_rest.dart';
@@ -23,6 +24,17 @@ import 'firestore/v1.dart' as api;
 import 'firestore/v1.dart';
 import 'import.dart';
 import 'import_firestore.dart';
+
+/// Like the official SDKs.
+const _transactionMaxAttempts = 5;
+
+/// The delay before running a transaction again after [attempt] (1 for the
+/// first one): random, so that the clients in competition do not all come back
+/// at once.
+Duration _transactionRetryDelay(int attempt) =>
+    Duration(milliseconds: 50 + _random.nextInt(100 << attempt));
+
+final _random = Random();
 
 /// Field mask used when listing documents to only get their name.
 const _listDocumentsNameMask = firestoreNameFieldPath;
@@ -122,13 +134,15 @@ Object? fromRestValue(FirestoreDocumentContext firestore, Value restValue) {
   } else if (restValue.booleanValue != null) {
     return restValue.booleanValue;
   } else if (restValue.integerValue != null) {
-    return int.tryParse(restValue.integerValue!);
+    return int.tryParse(restValue.integerValue!) ??
+        restNonFiniteDouble(restValue.integerValue!);
   } else if (restValue.doubleValue != null) {
     return restValue.doubleValue;
   } else if (restValue.geoPointValue != null) {
+    // A 0 is omitted in the answers (proto3 json).
     return GeoPoint(
-      restValue.geoPointValue!.latitude!,
-      restValue.geoPointValue!.longitude!,
+      restValue.geoPointValue!.latitude ?? 0,
+      restValue.geoPointValue!.longitude ?? 0,
     );
   } else if (restValue.timestampValue != null) {
     return dateOrTimestampValue(firestore, restValue.timestampValue!);
@@ -262,7 +276,9 @@ Value toRestValue(FirestoreRestImpl firestore, dynamic value) {
   } else if (value is int) {
     restValue = Value()..integerValue = value.toString();
   } else if (value is double) {
-    restValue = Value()..doubleValue = value;
+    restValue = value.isFinite
+        ? (Value()..doubleValue = value)
+        : NonFiniteDoubleValue(value);
   } else if (value is GeoPoint) {
     var geoPointValue = LatLng()
       ..latitude = value.latitude.toDouble()
@@ -365,6 +381,9 @@ class FirestoreRestImpl
       }
       var apiClient = appImpl.apiClient;
       _lastApiClient = apiClient;
+      // For the ids in the urls.
+      FirestoreRestClient newClient(http.Client client) =>
+          FirestoreRestClient(client);
       if (emulatorRootUrl != null) {
         // Emulator: act as the emulator owner (admin). Metadata operations (such
         // as listCollectionIds) require admin authentication, and the emulator
@@ -373,11 +392,13 @@ class FirestoreRestImpl
         // user's authenticated client.
         var owner = _emulatorRootOwner == true;
         _firestoreApi = FirestoreApi(
-          owner ? _FirestoreEmulatorClient(http.Client()) : apiClient,
+          newClient(
+            owner ? _FirestoreEmulatorClient(http.Client()) : apiClient,
+          ),
           rootUrl: emulatorRootUrl,
         );
       } else {
-        _firestoreApi = FirestoreApi(apiClient);
+        _firestoreApi = FirestoreApi(newClient(apiClient));
       }
     }
     return _firestoreApi!;
@@ -430,30 +451,33 @@ class FirestoreRestImpl
     return CollectionReferenceRestImpl(this, path);
   }
 
-  // join('projects/${projectId}/databases/(default)/documents', path);
+  // 'projects/${projectId}/databases/(default)/documents/$path'
   @override
   String getDocumentName(String? path) {
-    return url.join(getDocumentRootName(), path);
+    var rootName = getDocumentRootName();
+    return path == null ? rootName : getPathChild(rootName, path);
   }
 
   /// Get document root name.
   String getDocumentRootName() {
-    return url.join(getDatabaseName(), 'documents');
+    return '${getDatabaseName()}/documents';
   }
 
-  /// Remove
+  /// Remove the 5 segments of the document root name.
   @override
   String getDocumentPath(String? name) {
-    var parts = url.split(name!);
-    return url.joinAll(parts.sublist(5));
+    return name!.split('/').sublist(5).join('/');
   }
-
-  // 'projects/${projectId}/databases/(default)';
 
   /// Get database name.
   String getDatabaseName() {
-    return url.join('projects', projectId, 'databases', '(default)');
+    return 'projects/$projectId/databases/(default)';
   }
+
+  /// The name of the parent of the collection at [path]: a document or the
+  /// root.
+  String _getCollectionParentName(String path) =>
+      getDocumentName(getParentPathOrNull(path));
 
   @override
   DocumentReference doc(String path) {
@@ -472,7 +496,7 @@ class FirestoreRestImpl
         logDebug('documentGetRequest: $name, transactionId: $transactionId');
       }
       var document = await firestoreApi.projects.databases.documents.get(
-        name,
+        restUrlName(name),
         transaction: transactionId,
       );
       // Debug read
@@ -486,7 +510,7 @@ class FirestoreRestImpl
       }
       if (e is api.DetailedApiRequestError) {
         // devPrint(e.status);
-        if (e.status == httpStatusCodeNotFound) {
+        if (_isDocumentNotFound(e)) {
           return DocumentSnapshotRestImpl(this, Document()..name = name);
         }
       }
@@ -501,12 +525,12 @@ class FirestoreRestImpl
     }
     var name = getDocumentName(path);
     try {
-      await firestoreApi.projects.databases.documents.delete(name);
+      await firestoreApi.projects.databases.documents.delete(restUrlName(name));
     } catch (e, st) {
       if (e is api.DetailedApiRequestError) {
         // Deleting a missing document is a no-op, any other error (typically
         // a permission denied) must be reported.
-        if (e.status == httpStatusCodeNotFound) {
+        if (_isDocumentNotFound(e)) {
           return;
         }
       }
@@ -518,17 +542,30 @@ class FirestoreRestImpl
   Future<T> runTransaction<T>(
     FutureOr<T> Function(Transaction transaction) updateFunction,
   ) async {
-    var transaction = TransactionRestImpl(this);
-    var transactionId = transaction.transactionId = await beginTransaction();
-    T result;
-    try {
-      result = await updateFunction(transaction);
-      await commitBatch(transaction);
-    } catch (e) {
-      await _rollback(transactionId);
-      rethrow;
+    String? retryTransactionId;
+    for (var attempt = 1; ; attempt++) {
+      var transaction = TransactionRestImpl(this);
+      var transactionId = transaction.transactionId = await beginTransaction(
+        retryTransactionId: retryTransactionId,
+      );
+      try {
+        var result = await updateFunction(transaction);
+        await commitBatch(transaction);
+        return result;
+      } catch (e) {
+        await _rollback(transactionId);
+        // Like the official SDKs, run again when another client changed one
+        // of the documents.
+        if (attempt < _transactionMaxAttempts &&
+            e is FirestoreExceptionRest &&
+            e.code == 'aborted') {
+          retryTransactionId = transactionId;
+          await Future<void>.delayed(_transactionRetryDelay(attempt));
+          continue;
+        }
+        rethrow;
+      }
     }
-    return result;
   }
 
   /// Base uri.
@@ -537,7 +574,7 @@ class FirestoreRestImpl
 
   /// Get uri path.
   String getUriPath(String path) {
-    return url.join(baseUri, path);
+    return getPathChild(baseUri, path);
   }
 
   /// Create a document.
@@ -550,7 +587,7 @@ class FirestoreRestImpl
       // The createDocument API does not support transforms
       // (FieldValue.increment): commit a write creating the document (with
       // a generated id) instead.
-      var docPath = url.join(path, AutoIdGenerator.autoId());
+      var docPath = getPathChild(path, AutoIdGenerator.autoId());
       var write = _writeOperation(docPath, patch, updateMask: null)
         ..currentDocument = (Precondition()..exists = false);
       if (debugRest) {
@@ -563,7 +600,7 @@ class FirestoreRestImpl
     }
     var document = Document()..fields = _mapToFields(this, data);
 
-    var parent = url.dirname(getDocumentName(path));
+    var parent = _getCollectionParentName(path);
     var collectionId = getPathId(path);
     if (debugRest) {
       logDebug(
@@ -573,8 +610,8 @@ class FirestoreRestImpl
     try {
       document = await firestoreApi.projects.databases.documents.createDocument(
         document,
-        parent,
-        collectionId,
+        restUrlName(parent),
+        restUrlName(collectionId),
       );
     } catch (e, st) {
       // Like the other document operations, surface a FirestoreException (a
@@ -702,7 +739,26 @@ class FirestoreRestImpl
 
   /// Convert where info to filters, one per condition set (several
   /// conditions can be set by one `where()` call), all of them must match.
-  List<Filter> whereToFilters(WhereInfo whereInfo) {
+  ///
+  /// [collectionPath] is the collection of the query, needed for the ids of
+  /// a filter on [firestoreNameFieldPath].
+  List<Filter> whereToFilters(WhereInfo whereInfo, {String? collectionPath}) {
+    var isName =
+        collectionPath != null && whereInfo.fieldPath == firestoreNameFieldPath;
+    Value filterValue(Object value) {
+      if (isName) {
+        return value is Iterable
+            ? (Value()
+                ..arrayValue = (ArrayValue()
+                  ..values = [
+                    for (var item in value)
+                      _nameToRestValue(collectionPath, item as Object),
+                  ]))
+            : _nameToRestValue(collectionPath, value);
+      }
+      return toRestValue(this, value);
+    }
+
     FieldReference field() =>
         FieldReference()..fieldPath = _restFieldPath(whereInfo.fieldPath);
     var filters = <Filter>[];
@@ -733,7 +789,7 @@ class FirestoreRestImpl
             ..fieldFilter = (FieldFilter()
               ..field = field()
               ..op = op
-              ..value = toRestValue(this, value)),
+              ..value = filterValue(value)),
         );
       }
     }
@@ -799,6 +855,17 @@ class FirestoreRestImpl
     return structuredAggregationQuery;
   }
 
+  /// The value of [firestoreNameFieldPath] for a document of the collection at
+  /// [collectionPath]: [value] is its id, its path or its reference. The
+  /// service only takes a reference.
+  Value _nameToRestValue(String collectionPath, Object value) {
+    var text = value is DocumentReference ? value.path : value.toString();
+    var path = text.contains('/')
+        ? sanitizeReferencePath(text)
+        : getPathChild(collectionPath, text);
+    return Value()..referenceValue = getDocumentName(path);
+  }
+
   /// To structured query.
   StructuredQuery toStructuredQuery(QueryRestImpl queryRestImpl) {
     var queryInfo = queryRestImpl.queryInfo;
@@ -818,7 +885,11 @@ class FirestoreRestImpl
             .toList(growable: false);
     }
     // Support where
-    var filters = queryInfo.wheres.expand(whereToFilters).toList();
+    var filters = queryInfo.wheres
+        .expand(
+          (where) => whereToFilters(where, collectionPath: collectionPath),
+        )
+        .toList();
     if (filters.length == 1) {
       structuredQuery.where = filters.first;
     } else if (filters.isNotEmpty) {
@@ -836,12 +907,7 @@ class FirestoreRestImpl
       var restValues = <Value>[];
       for (var i = 0; i < list.length; i++) {
         if (queryInfo.orderBys[i].fieldPath == firestoreNameFieldPath) {
-          // Make it a document reference with an added '/'?????
-          var id = list[i]?.toString();
-          restValues.add(
-            Value()
-              ..referenceValue = getDocumentName(pathJoin(collectionPath, id)),
-          );
+          restValues.add(_nameToRestValue(collectionPath, list[i] as Object));
         } else {
           restValues.add(toRestValue(this, list[i]));
         }
@@ -899,13 +965,13 @@ class FirestoreRestImpl
         aggregateQueryRest,
       );
 
-    var parent = url.dirname(getDocumentName(queryRest.path));
+    var parent = _getCollectionParentName(queryRest.path);
     try {
       // Debug
       // devPrint('request: ${jsonPretty(request.toJson())}');
       // devPrint('parent: $parent');
       var response = await firestoreApi.projects.databases.documents
-          .runAggregationQuery(request, parent);
+          .runAggregationQuery(request, restUrlName(parent));
 
       // devPrint(jsonPretty(response.map((e) => e.toJson()).toList()));
       // Example:
@@ -940,7 +1006,7 @@ class FirestoreRestImpl
 
     var request = RunQueryRequest()..structuredQuery = structuredQuery;
 
-    var parent = url.dirname(getDocumentName(queryRestImpl.path));
+    var parent = _getCollectionParentName(queryRestImpl.path);
 
     try {
       // Debug
@@ -948,7 +1014,7 @@ class FirestoreRestImpl
       // devPrint('parent: $parent');
       var response = await firestoreApi.projects.databases.documents.runQuery(
         request,
-        parent,
+        restUrlName(parent),
       );
 
       // devPrint(jsonPretty(response.toJson()));
@@ -965,11 +1031,18 @@ class FirestoreRestImpl
   FirestoreRestImpl get impl => this;
 
   /// Begin a transaction.
-  Future<String?> beginTransaction({bool? readOnly}) async {
+  ///
+  /// [retryTransactionId] is the aborted transaction this one runs again.
+  Future<String?> beginTransaction({
+    bool? readOnly,
+    String? retryTransactionId,
+  }) async {
     readOnly ??= false;
     var beginTransactionRequest = BeginTransactionRequest()
       ..options = (TransactionOptions()
-        ..readWrite = readOnly ? null : ReadWrite()
+        ..readWrite = readOnly
+            ? null
+            : (ReadWrite()..retryTransaction = retryTransactionId)
         ..readOnly = readOnly ? ReadOnly() : null);
     var database = getDatabaseName();
     BeginTransactionResponse beginTransactionResponse;
@@ -1111,12 +1184,12 @@ class FirestoreRestImpl
             : getDocumentRootName();
         // ignore: unused_local_variable
         var response = await firestoreApi.projects.databases.documents
-            .listCollectionIds(request, parent);
+            .listCollectionIds(request, restUrlName(parent));
         if (debugRest) {
           logDebug('response: ${jsonPretty(response.toJson())}');
         }
         var stepCollections = (response.collectionIds ?? <String>[])
-            .map((e) => collection(path == null ? e : url.join(path, e)))
+            .map((e) => collection(getPathChild(path ?? '', e)))
             .toList();
         if (stepCollections.isEmpty) {
           break;
@@ -1154,11 +1227,8 @@ class FirestoreRestImpl
     String path, {
     FirestoreListDocumentsOptions? options,
   }) async {
-    var parentPath = url.dirname(path);
-    var parent = parentPath == '.'
-        ? getDocumentRootName()
-        : getDocumentName(parentPath);
-    var collectionId = url.basename(path);
+    var parent = _getCollectionParentName(path);
+    var collectionId = getPathId(path);
     var pageSize = options?.pageSize;
     var refs = <DocumentReference>[];
     var pageToken = options?.pageToken;
@@ -1167,8 +1237,8 @@ class FirestoreRestImpl
         logDebug('listDocuments: $parent $collectionId $pageToken');
       }
       var response = await firestoreApi.projects.databases.documents.list(
-        parent,
-        collectionId,
+        restUrlName(parent),
+        restUrlName(collectionId),
         showMissing: options?.showMissing ?? true,
         // Only the document names are needed, avoid reading the data
         mask_fieldPaths: [_listDocumentsNameMask],
@@ -1276,9 +1346,23 @@ String pathJoin(String? path1, String? path2) {
   } else if (path2 == null) {
     return path1;
   } else {
-    return url.join(path1, path2);
+    return getPathChild(path1, path2);
   }
 }
+
+/// `true` if [e] is the 404 of a missing document, not the one of an unknown
+/// project or database, nor the one of something else than the service.
+bool _isDocumentNotFound(api.DetailedApiRequestError e) =>
+    e.status == httpStatusCodeNotFound &&
+    e.jsonResponse != null &&
+    !_databaseNotFoundRegExp.hasMatch(e.message ?? '');
+
+/// `The database (default) does not exist for project...` (the message of a
+/// missing document starts with `Document`).
+final _databaseNotFoundRegExp = RegExp(
+  r'^\W*(the |requested |resource )*(database|project)\b',
+  caseSensitive: false,
+);
 
 /// Wrap exception
 FirestoreExceptionRest wrapFirestoreRestException(Object e) {

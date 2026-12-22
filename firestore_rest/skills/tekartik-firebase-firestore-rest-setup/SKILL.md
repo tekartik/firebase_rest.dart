@@ -63,12 +63,16 @@ setup and the missing pieces are specific.
   (admin) credentials or an OAuth2 (Google) sign-in, `false` with api-key-only
   access and `false` for an email/password REST user. Check it before calling
   `runTransaction`; `batch()` always works.
-* `runTransaction` runs the update function once: a commit aborted by
-  contention (another transaction on the same documents) fails instead of
-  being retried as the Firestore SDKs do.
-* Errors are `FirestoreException`s: `notFound` (404), `unauthenticated`
-  (401), `permissionDenied` (403), `internal` (500); the other statuses
-  (409, 400, 429, 503) give `unknown`, the status in the message.
+* `runTransaction` runs the update function again when the transaction is
+  aborted by contention (another client changed the same documents), up to 5
+  times as the Firestore SDKs do: no side effect in it.
+* Errors are `FirestoreException`s with the code of the service: `notFound`,
+  `unauthenticated`, `permissionDenied`, `internal`, and `'aborted'`,
+  `'failed-precondition'` (a missing index), `'invalid-argument'`,
+  `'resource-exhausted'`, `'unavailable'`... An unknown project or database is
+  a `notFound` error, not a missing document.
+* An id is any text (`a:b`, `a#b`, `a?b`, `100%`): encoded in the urls. `.`
+  and `..` are refused, as by the service.
 * Other capability flags on the service: `supportsQuerySelect`,
   `supportsListCollections`, `supportsAggregateQueries`, `supportsBlobs`,
   `supportsTimestamps`, `supportsDocumentSnapshotTime`,
